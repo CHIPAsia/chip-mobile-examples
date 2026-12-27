@@ -16,17 +16,26 @@ const {
 
 const app = express()
 const port = 7001
+const MAX_BODY_BYTES = 1024 * 1024
 
 app.use(function (req, res, next) {
   req.rawBody = ''
   req.setEncoding('utf8')
+  let tooLarge = false
 
   req.on('data', function (chunk) {
-    if (chunk) req.rawBody += chunk
+    if (tooLarge || !chunk) return
+    req.rawBody += chunk
+    if (Buffer.byteLength(req.rawBody, 'utf8') > MAX_BODY_BYTES) {
+      tooLarge = true
+      req.rawBody = ''
+      res.writeHead(413)
+      res.end('Payload too large')
+    }
   })
 
   req.on('end', function () {
-    next()
+    if (!tooLarge) next()
   })
 })
 
@@ -35,6 +44,17 @@ app.use(cors())
 Chip.ApiClient.instance.basePath = endpoint
 Chip.ApiClient.instance.token = apiKey
 const apiInstance = new Chip.PaymentApi()
+
+const verifySignature = (rawBody, signature, publicKey) => {
+  if (typeof signature !== 'string' || signature.length === 0) {
+    return false
+  }
+  try {
+    return apiInstance.verify(rawBody, Buffer.from(signature, 'base64'), publicKey)
+  } catch (err) {
+    return false
+  }
+}
 
 app.get('/', async (req, res) => {
   fs.readFile('./index.html', null, function (error, data) {
@@ -98,24 +118,26 @@ app.post('/api/create_purchase', async (req, res) => {
 })
 
 app.post('/api/callback', async (req, res) => {
-  const { rawBody, headers } = req
-  const xsignature = headers['x-signature']
-  const publicKey = JSON.parse(await getPublicKey())
+  try {
+    const { rawBody, headers } = req
+    const xsignature = headers['x-signature']
+    const publicKey = JSON.parse(await getPublicKey())
 
-  const verified = apiInstance.verify(
-    rawBody,
-    Buffer.from(xsignature, 'base64'),
-    publicKey,
-  )
-  console.log('/callback VERIFIED: ', verified)
-  res.end()
+    const verified = verifySignature(rawBody, xsignature, publicKey)
+    if (!verified) {
+      res.writeHead(401).end('Invalid signature')
+      return
+    }
+    console.log('/callback VERIFIED: ', verified)
+    res.end()
+  } catch (err) {
+    res.writeHead(400).end('Verification failed')
+  }
 })
 
 app.get('/api/public_key', async (req, res) => {
   const data = await getPublicKey()
-  res
-    .setHeader('Content-Type', 'application/json')
-    .end(JSON.parse(data))
+  res.setHeader('Content-Type', 'application/json').end(data)
 })
 
 app.get('/redirect', async (req, res) => {
@@ -135,7 +157,7 @@ const getPublicKey = () => {
         },
         response => {
           response.on('data', chunk => {
-            data = chunk.toString()
+            data += chunk.toString()
           })
 
           response.on('end', () => {
