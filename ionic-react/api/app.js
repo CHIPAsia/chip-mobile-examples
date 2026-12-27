@@ -136,8 +136,12 @@ app.post('/api/callback', async (req, res) => {
 })
 
 app.get('/api/public_key', async (req, res) => {
-  const data = await getPublicKey()
-  res.setHeader('Content-Type', 'application/json').end(data)
+  try {
+    const data = await getPublicKey()
+    res.setHeader('Content-Type', 'application/json').end(data)
+  } catch (err) {
+    res.writeHead(502).end('Failed to fetch public key')
+  }
 })
 
 app.get('/redirect', async (req, res) => {
@@ -156,6 +160,10 @@ const getPublicKey = () => {
           },
         },
         response => {
+          response.on('error', err => {
+            reject(err)
+          })
+
           response.on('data', chunk => {
             data += chunk.toString()
           })
